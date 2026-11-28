@@ -25,3 +25,4 @@ class ChatResponse(BaseModel):
     reply: Message
     input_tokens: int = Field(..., ge=0)
     output_tokens: int = Field(..., ge=0)
+    total_tokens: int = Field(..., ge=0)
