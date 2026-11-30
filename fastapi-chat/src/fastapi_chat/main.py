@@ -1,8 +1,8 @@
 import os, uuid
 from fastapi import FastAPI, HTTPException
 from datetime import datetime, timezone
-from huggingface_hub import AsyncInferenceClient
-from huggingface_hub.errors import HfHubHTTPError
+import openai
+from openai import AsyncOpenAI
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -27,15 +27,22 @@ async def health_check() -> HealthResponse:
     return HealthResponse(**response)
 
 
-os.environ["HF_INFERENCE_ACCESS_TOKEN"] = os.environ.get("HF_INFERENCE_ACCESS_TOKEN", "")
 if (
-    not os.environ["HF_INFERENCE_ACCESS_TOKEN"]
-    or os.environ["HF_INFERENCE_ACCESS_TOKEN"] == ""
+    not os.environ.get("INFERENCE_ENDPOINT")
+    or os.environ.get("INFERENCE_ENDPOINT") == ""
 ):
-    raise Exception("HF_INFERENCE_ACCESS_TOKEN is required as env variable")
+    raise Exception("INFERENCE_ENDPOINT is required as env variable")
+if (
+    not os.environ.get("INFERENCE_ACCESS_TOKEN")
+    or os.environ.get("INFERENCE_ACCESS_TOKEN") == ""
+):
+    raise Exception("INFERENCE_ACCESS_TOKEN is required as env variable")
 
-# Official Hugging Face async client
-hf_client = AsyncInferenceClient(api_key=os.environ.get("HF_INFERENCE_ACCESS_TOKEN"))
+
+llm_client = AsyncOpenAI(
+    base_url=os.environ.get("INFERENCE_ENDPOINT"),
+    api_key=os.environ.get("INFERENCE_ACCESS_TOKEN"),
+)
 
 DEFAULT_MODEL = "Qwen/Qwen3.8-27B"
 SYSTEM_PROMPT = "You are a helpful, concise assistant."
@@ -56,29 +63,28 @@ async def chat(payload: ChatRequest) -> ChatResponse:
         formatted_messages.insert(0, {"role": "system", "content": SYSTEM_PROMPT})
 
     try:
-        completion = await hf_client.chat.completions.create(
+        response = await llm_client.chat.completions.create(
             messages=formatted_messages,
             model=DEFAULT_MODEL,
             temperature=payload.temperature,
         )
 
-    except HfHubHTTPError as exce:
+    except openai.APIError as e:
         print(exec)
-        status_code = exce.response.status_code if exec.response is not None else 502
+        status_code = getattr(e, "status_code", 500)
         raise HTTPException(
-            status_code=status_code, detail=f"Hugging Face error: {exce}"
-        ) from exec
+            status_code=status_code, detail=f"LLM API error: {e.message}"
+        )
 
     assistant_reply = Message(
-        role="assistant", content=completion.choices[0].message.content or ""
+        role="assistant", content=response.choices[0].message.content or ""
     )
 
-    # Token from hugging face response
     prompt_tokens = completion_tokens = total_tokens = 0
-    if completion.usage:
-        prompt_tokens = completion.usage.prompt_tokens
-        completion_tokens = completion.usage.completion_tokens
-        total_tokens = completion.usage.total_tokens
+    if response.usage:
+        prompt_tokens = response.usage.prompt_tokens
+        completion_tokens = response.usage.completion_tokens
+        total_tokens = response.usage.total_tokens
 
     return ChatResponse(
         session_id=payload.session_id or str(uuid.uuid4()),
